@@ -1,0 +1,2074 @@
+import QtQuick 2.12
+import QtQuick.Controls 2.12
+
+Rectangle {
+    id: root
+
+    width: 800
+    height: 480
+    anchors.fill: parent
+    color: "#18202b"
+
+    property string name: "Tableau de bord"
+    // ============================================================
+    // Tableau de bord - Régis DM - 19-08-2026 - Français
+    // ============================================================
+    // DONNÉES
+    // ============================================================
+
+    property int rpm: 0
+    property int rpmMin: 0
+    property int rpmMax: 0
+    property int vibration: 0
+    property int consumedMah: 0
+    property int radioBattery: 0
+    property bool telemetrySpiritOK: false
+    property bool telemetryEscOK: false
+
+    // ============================================================
+    // CHRONO
+    // ============================================================
+
+    property bool ldActive: false
+    property bool flightTimerRunning: false
+    property int flightElapsedSec: 0
+    property double flightStartMs: 0
+    property int flightTimeSec: 0
+    property bool rlResetActive: false
+
+    // ============================================================
+    // CADRES RGB ANIMÉS
+    // ============================================================
+
+    property real framePhase: 0
+
+    NumberAnimation {
+        id: frameAnimation
+        target: root
+        property: "framePhase"
+        from: 0
+        to: 1
+        duration: 5000
+        loops: Animation.Infinite
+        running: true
+    }
+
+    function frameColor(offset) {
+        var h = (framePhase + offset) % 1.0
+        var i = Math.floor(h * 6)
+        var f = h * 6 - i
+        var q = 1 - f
+        var t = f
+        var r
+        var g
+        var b
+
+        switch (i % 6) {
+        case 0:
+            r = 1
+            g = t
+            b = 0
+            break
+        case 1:
+            r = q
+            g = 1
+            b = 0
+            break
+        case 2:
+            r = 0
+            g = 1
+            b = t
+            break
+        case 3:
+            r = 0
+            g = q
+            b = 1
+            break
+        case 4:
+            r = t
+            g = 0
+            b = 1
+            break
+        default:
+            r = 1
+            g = 0
+            b = q
+            break
+        }
+
+        return Qt.rgba(r, g, b, 1.0)
+    }
+
+    // ============================================================
+    // INITIALISATION
+    // ============================================================
+
+    Component.onCompleted: {
+        fullscreen_mode = true
+        signalTelemSpirit.connect(updateSpirit)
+        signalTelemESC.connect(updateESC)
+        updateRadioBattery()
+        updateControls()
+        initBalls()
+    }
+
+    Component.onDestruction: {
+        signalTelemSpirit.disconnect(updateSpirit)
+        signalTelemESC.disconnect(updateESC)
+        fullscreen_mode = false
+    }
+
+    // ============================================================
+    // BATTERIE RADIO
+    // ============================================================
+
+    function updateRadioBattery() {
+        var b = Number(stat_battery)
+
+        if (isNaN(b))
+            b = 0
+
+        radioBattery = Math.max(
+            0,
+            Math.min(100, Math.round(b))
+        )
+
+        radioGauge.requestPaint()
+    }
+
+    // ============================================================
+    // TÉLÉMÉTRIE SPIRIT
+    // ============================================================
+
+    function updateSpirit() {
+        if (typeof telem_spirit === "undefined")
+            return
+
+        telemetrySpiritOK = true
+
+        var newRpm = Number(telem_spirit[3])
+
+        if (isNaN(newRpm))
+            newRpm = 0
+
+        rpm = Math.max(
+            0,
+            Math.round(newRpm)
+        )
+
+        if (rpm > 0) {
+            if (rpmMin === 0)
+                rpmMin = rpm
+
+            if (rpm < rpmMin)
+                rpmMin = rpm
+
+            if (rpm > rpmMax)
+                rpmMax = rpm
+        }
+
+        var vib = Number(telem_spirit[1])
+
+        if (isNaN(vib))
+            vib = 0
+
+        vibration = Math.max(
+            0,
+            Math.round(vib)
+        )
+
+        updateControls()
+    }
+
+    // ============================================================
+    // TÉLÉMÉTRIE ESC
+    // ============================================================
+
+    function updateESC() {
+        if (typeof telem_esc === "undefined")
+            return
+
+        telemetryEscOK = true
+
+        var mah = Number(telem_esc[6])
+
+        if (!isNaN(mah)) {
+            consumedMah = Math.max(
+                0,
+                Math.round(mah)
+            )
+        }
+    }
+
+    // ============================================================
+    // SWITCH LD
+    // ============================================================
+
+    function ldIsActive() {
+        if (typeof input_ctrl === "undefined")
+            return false
+
+        var ld = Number(input_ctrl[6])
+
+        if (isNaN(ld))
+            return false
+
+        return ld < 0
+    }
+
+    // ============================================================
+    // SWITCH RL
+    // ============================================================
+
+    function rlIsAtMaximum() {
+        if (typeof input_ctrl === "undefined")
+            return false
+
+        var rl = Number(input_ctrl[10])
+
+        if (isNaN(rl))
+            return false
+
+        return rl > 14000
+    }
+
+    // ============================================================
+    // GESTION COMMANDES
+    // ============================================================
+
+    function updateControls() {
+        var now = Date.now()
+        var rlActive = rlIsAtMaximum()
+
+        if (rlActive && !rlResetActive) {
+            flightElapsedSec = 0
+            flightTimeSec = 0
+
+            if (flightTimerRunning)
+                flightStartMs = now
+        }
+
+        rlResetActive = rlActive
+
+        var newLdState = ldIsActive()
+
+        ldActive = newLdState
+
+        if (newLdState && !flightTimerRunning) {
+            flightTimerRunning = true
+            flightStartMs = now
+        }
+
+        if (!newLdState && flightTimerRunning) {
+            flightElapsedSec += Math.floor(
+                (now - flightStartMs) / 1000
+            )
+
+            flightTimeSec = flightElapsedSec
+            flightTimerRunning = false
+        }
+
+        if (flightTimerRunning) {
+            flightTimeSec =
+                flightElapsedSec +
+                Math.floor(
+                    (now - flightStartMs) / 1000
+                )
+        }
+        else {
+            flightTimeSec = flightElapsedSec
+        }
+    }
+
+    // ============================================================
+    // TIMER PRINCIPAL
+    // ============================================================
+
+    Timer {
+        interval: 100
+        running: true
+        repeat: true
+
+        onTriggered: {
+            updateRadioBattery()
+            updateControls()
+        }
+    }
+
+    // ============================================================
+    // FORMATAGE
+    // ============================================================
+
+    function formatTime(seconds) {
+        var m = Math.floor(seconds / 60)
+        var s = seconds % 60
+
+        return (m < 10 ? "0" : "") +
+               m +
+               ":" +
+               (s < 10 ? "0" : "") +
+               s
+    }
+
+    // ============================================================
+    // COULEURS
+    // ============================================================
+
+    function rpmColor(value) {
+        if (value <= 0)
+            return "#687386"
+
+        if (value < 1000)
+            return "#21e77d"
+
+        if (value < 3000)
+            return "#9be33b"
+
+        if (value < 5000)
+            return "#ffd331"
+
+        if (value < 7000)
+            return "#ff9432"
+
+        return "#ff3150"
+    }
+
+    function batteryColor(value) {
+        if (value <= 20)
+            return "#ff3150"
+
+        if (value <= 40)
+            return "#ff9432"
+
+        if (value <= 60)
+            return "#ffd331"
+
+        return "#21e77d"
+    }
+
+    function vibrationColor(value) {
+        if (value < 30)
+            return "#21e77d"
+
+        if (value < 60)
+            return "#ffd331"
+
+        return "#ff3150"
+    }
+
+    // ============================================================
+    // SYSTÈME DES ÉTOILES FILANTES
+    //
+    // 0 = DROITE
+    // 1 = BAS
+    // 2 = GAUCHE
+    // 3 = HAUT
+    // ============================================================
+
+    property real leftX: 7
+    property real centerX: 400
+    property real rightX: 793
+    property real topY: 62
+    property real centerY: 253
+    property real bottomY: 472
+
+    property real blueX: 80
+    property real blueY: 62
+
+    property real whiteX: 400
+    property real whiteY: 253
+
+    property real redX: 720
+    property real redY: 472
+
+    property int blueDirection: 0
+    property int whiteDirection: 1
+    property int redDirection: 2
+
+    property real blueSpeed: 125
+    property real whiteSpeed: 105
+    property real redSpeed: 140
+
+    property real ballRadius: 5
+
+    property var blueTrail: []
+    property var whiteTrail: []
+    property var redTrail: []
+
+    // ============================================================
+    // FENÊTRES / ZONES INTERDITES
+    // ============================================================
+
+    function getWindowRects() {
+        return [
+            {
+                x1: 15,
+                y1: 68,
+                x2: 485,
+                y2: 246
+            },
+            {
+                x1: 500,
+                y1: 68,
+                x2: 785,
+                y2: 246
+            },
+            {
+                x1: 15,
+                y1: 260,
+                x2: 395,
+                y2: 465
+            },
+            {
+                x1: 410,
+                y1: 260,
+                x2: 785,
+                y2: 465
+            }
+        ]
+    }
+
+    // ============================================================
+    // TEST POINT DANS FENÊTRE
+    // ============================================================
+
+    function pointInsideWindow(x, y) {
+        var rects = getWindowRects()
+
+        for (var i = 0; i < rects.length; i++) {
+            var r = rects[i]
+
+            if (x > r.x1 &&
+                x < r.x2 &&
+                y > r.y1 &&
+                y < r.y2) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    // ============================================================
+    // TEST SEGMENT HORIZONTAL
+    // ============================================================
+
+    function horizontalSegmentCrossesWindow(
+        x1,
+        x2,
+        y
+    ) {
+        var minX = Math.min(x1, x2)
+        var maxX = Math.max(x1, x2)
+        var rects = getWindowRects()
+
+        for (var i = 0; i < rects.length; i++) {
+            var r = rects[i]
+            var corridorHalfWidth = 7
+
+            if (y + corridorHalfWidth <= r.y1)
+                continue
+
+            if (y - corridorHalfWidth >= r.y2)
+                continue
+
+            if (maxX <= r.x1)
+                continue
+
+            if (minX >= r.x2)
+                continue
+
+            return true
+        }
+
+        return false
+    }
+
+    // ============================================================
+    // TEST SEGMENT VERTICAL
+    // ============================================================
+
+    function verticalSegmentCrossesWindow(
+        x,
+        y1,
+        y2
+    ) {
+        var minY = Math.min(y1, y2)
+        var maxY = Math.max(y1, y2)
+        var rects = getWindowRects()
+
+        for (var i = 0; i < rects.length; i++) {
+            var r = rects[i]
+            var corridorHalfWidth = 7
+
+            if (x + corridorHalfWidth <= r.x1)
+                continue
+
+            if (x - corridorHalfWidth >= r.x2)
+                continue
+
+            if (maxY <= r.y1)
+                continue
+
+            if (minY >= r.y2)
+                continue
+
+            return true
+        }
+
+        return false
+    }
+
+    // ============================================================
+    // TEST D'UNE DIRECTION
+    // ============================================================
+
+    function directionIsSafe(x, y, direction) {
+        if (direction === 0) {
+            return !horizontalSegmentCrossesWindow(
+                x,
+                rightX,
+                y
+            )
+        }
+
+        if (direction === 2) {
+            return !horizontalSegmentCrossesWindow(
+                x,
+                leftX,
+                y
+            )
+        }
+
+        if (direction === 1) {
+            return !verticalSegmentCrossesWindow(
+                x,
+                topY,
+                bottomY
+            )
+        }
+
+        return !verticalSegmentCrossesWindow(
+            x,
+            topY,
+            y
+        )
+    }
+
+    // ============================================================
+    // CHOIX DIRECTION PERPENDICULAIRE SÉCURISÉ
+    // ============================================================
+
+    function choosePerpendicularDirection(
+        x,
+        y,
+        currentDirection
+    ) {
+        var optionA
+        var optionB
+
+        if (currentDirection === 0 ||
+            currentDirection === 2) {
+            optionA = 1
+            optionB = 3
+        }
+        else {
+            optionA = 0
+            optionB = 2
+        }
+
+        var safeA =
+            directionIsSafe(
+                x,
+                y,
+                optionA
+            )
+
+        var safeB =
+            directionIsSafe(
+                x,
+                y,
+                optionB
+            )
+
+        if (safeA && safeB) {
+            return Math.random() < 0.5
+                    ? optionA
+                    : optionB
+        }
+
+        if (safeA)
+            return optionA
+
+        if (safeB)
+            return optionB
+
+        return optionA
+    }
+
+    // ============================================================
+    // INITIALISATION DES BILLES
+    // ============================================================
+
+    function initBalls() {
+        blueX = 80
+        blueY = 62
+        blueDirection = 0
+
+        whiteX = 400
+        whiteY = 253
+        whiteDirection = 1
+
+        redX = 720
+        redY = 472
+        redDirection = 2
+
+        blueTrail = []
+        whiteTrail = []
+        redTrail = []
+
+        for (var i = 0; i < 80; i++) {
+            blueTrail.push({
+                x: blueX - i * 3,
+                y: blueY
+            })
+
+            whiteTrail.push({
+                x: whiteX,
+                y: whiteY + i * 3
+            })
+
+            redTrail.push({
+                x: redX + i * 3,
+                y: redY
+            })
+        }
+
+        ballCanvas.requestPaint()
+    }
+
+    // ============================================================
+    // PROCHAINE JONCTION
+    // ============================================================
+
+    function getNextTarget(x, y, direction) {
+        if (direction === 0) {
+            if (x < centerX - 0.5) {
+                return {
+                    x: centerX,
+                    y: y
+                }
+            }
+
+            return {
+                x: rightX,
+                y: y
+            }
+        }
+
+        if (direction === 2) {
+            if (x > centerX + 0.5) {
+                return {
+                    x: centerX,
+                    y: y
+                }
+            }
+
+            return {
+                x: leftX,
+                y: y
+            }
+        }
+
+        if (direction === 1) {
+            if (y < centerY - 0.5) {
+                return {
+                    x: x,
+                    y: centerY
+                }
+            }
+
+            return {
+                x: x,
+                y: bottomY
+            }
+        }
+
+        if (y > centerY + 0.5) {
+            return {
+                x: x,
+                y: centerY
+            }
+        }
+
+        return {
+            x: x,
+            y: topY
+        }
+    }
+
+    // ============================================================
+    // ARRIVÉE À UNE JONCTION
+    // ============================================================
+
+    function reachedJunction(ball) {
+        var oldDirection =
+            ball.direction
+
+        ball.direction =
+            choosePerpendicularDirection(
+                ball.x,
+                ball.y,
+                oldDirection
+            )
+    }
+
+    // ============================================================
+    // DÉPLACEMENT
+    // ============================================================
+
+    function moveBall(ball, dt) {
+        var remaining =
+            ball.speed * dt
+
+        var safety = 0
+
+        while (
+            remaining > 0 &&
+            safety < 10
+        ) {
+            safety++
+
+            var target =
+                getNextTarget(
+                    ball.x,
+                    ball.y,
+                    ball.direction
+                )
+
+            var dx =
+                target.x - ball.x
+
+            var dy =
+                target.y - ball.y
+
+            var distance =
+                Math.sqrt(
+                    dx * dx +
+                    dy * dy
+                )
+
+            if (distance < 0.001) {
+                ball.x = target.x
+                ball.y = target.y
+                reachedJunction(ball)
+                continue
+            }
+
+            if (remaining >= distance) {
+                ball.x = target.x
+                ball.y = target.y
+
+                remaining -= distance
+
+                reachedJunction(ball)
+
+                continue
+            }
+
+            if (ball.direction === 0) {
+                ball.x += remaining
+            }
+            else if (ball.direction === 2) {
+                ball.x -= remaining
+            }
+            else if (ball.direction === 1) {
+                ball.y += remaining
+            }
+            else {
+                ball.y -= remaining
+            }
+
+            remaining = 0
+        }
+
+        ball.x = Math.max(
+            leftX,
+            Math.min(
+                rightX,
+                ball.x
+            )
+        )
+
+        ball.y = Math.max(
+            topY,
+            Math.min(
+                bottomY,
+                ball.y
+            )
+        )
+    }
+
+    // ============================================================
+    // TRAÎNÉE
+    // ============================================================
+
+    function addTrail(
+        trail,
+        x,
+        y
+    ) {
+        trail.push({
+            x: x,
+            y: y
+        })
+
+        while (trail.length > 100)
+            trail.shift()
+
+        return trail
+    }
+
+    // ============================================================
+    // ANIMATION
+    // ============================================================
+
+    Timer {
+        id: ballTimer
+        interval: 16
+        running: true
+        repeat: true
+
+        property double lastTime: 0
+
+        onTriggered: {
+            var now = Date.now()
+
+            if (lastTime === 0) {
+                lastTime = now
+                return
+            }
+
+            var dt =
+                Math.min(
+                    0.035,
+                    (now - lastTime) / 1000.0
+                )
+
+            lastTime = now
+
+            // ----------------------------------------------------
+            // BLEUE
+            // ----------------------------------------------------
+
+            var blue = {
+                x: blueX,
+                y: blueY,
+                direction: blueDirection,
+                speed: blueSpeed
+            }
+
+            moveBall(
+                blue,
+                dt
+            )
+
+            blueX = blue.x
+            blueY = blue.y
+            blueDirection = blue.direction
+
+            blueTrail =
+                addTrail(
+                    blueTrail,
+                    blueX,
+                    blueY
+                )
+
+            // ----------------------------------------------------
+            // BLANCHE
+            // ----------------------------------------------------
+
+            var white = {
+                x: whiteX,
+                y: whiteY,
+                direction: whiteDirection,
+                speed: whiteSpeed
+            }
+
+            moveBall(
+                white,
+                dt
+            )
+
+            whiteX = white.x
+            whiteY = white.y
+            whiteDirection = white.direction
+
+            whiteTrail =
+                addTrail(
+                    whiteTrail,
+                    whiteX,
+                    whiteY
+                )
+
+            // ----------------------------------------------------
+            // ROUGE
+            // ----------------------------------------------------
+
+            var red = {
+                x: redX,
+                y: redY,
+                direction: redDirection,
+                speed: redSpeed
+            }
+
+            moveBall(
+                red,
+                dt
+            )
+
+            redX = red.x
+            redY = red.y
+            redDirection = red.direction
+
+            redTrail =
+                addTrail(
+                    redTrail,
+                    redX,
+                    redY
+                )
+
+            ballCanvas.requestPaint()
+        }
+    }
+
+    // ============================================================
+    // CANVAS ÉTOILES FILANTES
+    // ============================================================
+
+    Canvas {
+        id: ballCanvas
+
+        anchors.fill: parent
+
+        z: 2
+
+        onPaint: {
+            var ctx =
+                getContext("2d")
+
+            ctx.reset()
+
+            // ====================================================
+            // TRAÎNÉES
+            // ====================================================
+
+            function drawTrail(
+                trail,
+                color
+            ) {
+                if (trail.length < 2)
+                    return
+
+                for (
+                    var i = 1;
+                    i < trail.length;
+                    i++
+                ) {
+                    var p1 =
+                        trail[i - 1]
+
+                    var p2 =
+                        trail[i]
+
+                    var progress =
+                        i / trail.length
+
+                    var alpha =
+                        progress * 0.48
+
+                    var lineWidth =
+                        0.8 +
+                        progress * 3.8
+
+                    ctx.beginPath()
+
+                    ctx.moveTo(
+                        p1.x,
+                        p1.y
+                    )
+
+                    ctx.lineTo(
+                        p2.x,
+                        p2.y
+                    )
+
+                    ctx.lineWidth =
+                        lineWidth
+
+                    ctx.lineCap =
+                        "round"
+
+                    if (color === "blue") {
+                        ctx.strokeStyle =
+                            "rgba(50,150,255," +
+                            alpha +
+                            ")"
+                    }
+                    else if (
+                        color === "white"
+                    ) {
+                        ctx.strokeStyle =
+                            "rgba(255,255,255," +
+                            alpha +
+                            ")"
+                    }
+                    else {
+                        ctx.strokeStyle =
+                            "rgba(255,55,70," +
+                            alpha +
+                            ")"
+                    }
+
+                    ctx.stroke()
+                }
+            }
+
+            // ====================================================
+            // TRAÎNÉES
+            // ====================================================
+
+            drawTrail(
+                blueTrail,
+                "blue"
+            )
+
+            drawTrail(
+                whiteTrail,
+                "white"
+            )
+
+            drawTrail(
+                redTrail,
+                "red"
+            )
+
+            // ====================================================
+            // BILLE
+            // ====================================================
+
+            function drawBall(
+                x,
+                y,
+                color
+            ) {
+                // ------------------------------------------------
+                // HALO
+                // ------------------------------------------------
+
+                var glow =
+                    ctx.createRadialGradient(
+                        x,
+                        y,
+                        1,
+                        x,
+                        y,
+                        9
+                    )
+
+                if (color === "blue") {
+                    glow.addColorStop(
+                        0,
+                        "rgba(50,150,255,0.75)"
+                    )
+
+                    glow.addColorStop(
+                        1,
+                        "rgba(50,150,255,0)"
+                    )
+                }
+                else if (
+                    color === "white"
+                ) {
+                    glow.addColorStop(
+                        0,
+                        "rgba(255,255,255,0.70)"
+                    )
+
+                    glow.addColorStop(
+                        1,
+                        "rgba(255,255,255,0)"
+                    )
+                }
+                else {
+                    glow.addColorStop(
+                        0,
+                        "rgba(255,55,70,0.75)"
+                    )
+
+                    glow.addColorStop(
+                        1,
+                        "rgba(255,55,70,0)"
+                    )
+                }
+
+                ctx.beginPath()
+
+                ctx.arc(
+                    x,
+                    y,
+                    9,
+                    0,
+                    Math.PI * 2
+                )
+
+                ctx.fillStyle =
+                    glow
+
+                ctx.fill()
+
+                // ------------------------------------------------
+                // CORPS
+                // ------------------------------------------------
+
+                ctx.beginPath()
+
+                ctx.arc(
+                    x,
+                    y,
+                    ballRadius,
+                    0,
+                    Math.PI * 2
+                )
+
+                if (color === "blue")
+                    ctx.fillStyle =
+                        "#3296ff"
+                else if (
+                    color === "white"
+                )
+                    ctx.fillStyle =
+                        "#ffffff"
+                else
+                    ctx.fillStyle =
+                        "#ff3748"
+
+                ctx.fill()
+
+                // ------------------------------------------------
+                // REFLET
+                // ------------------------------------------------
+
+                ctx.beginPath()
+
+                ctx.arc(
+                    x - 1.5,
+                    y - 1.5,
+                    1.5,
+                    0,
+                    Math.PI * 2
+                )
+
+                ctx.fillStyle =
+                    "rgba(255,255,255,0.90)"
+
+                ctx.fill()
+            }
+
+            // ====================================================
+            // BILLES
+            // ====================================================
+
+            drawBall(
+                blueX,
+                blueY,
+                "blue"
+            )
+
+            drawBall(
+                whiteX,
+                whiteY,
+                "white"
+            )
+
+            drawBall(
+                redX,
+                redY,
+                "red"
+            )
+        }
+    }
+
+    // ============================================================
+    // FOND
+    // ============================================================
+
+    Rectangle {
+        anchors.fill: parent
+        color: "#18202b"
+        z: -100
+    }
+
+    // ============================================================
+    // BARRE SUPÉRIEURE
+    // ============================================================
+
+    Rectangle {
+        x: 0
+        y: 0
+        width: 800
+        height: 56
+        color: "#202a38"
+        z: 10
+    }
+
+    Text {
+        x: 20
+        y: 7
+        width: 560
+        height: 30
+
+        text:
+            (typeof mdl_cur_name !== "undefined" &&
+             mdl_cur_name !== "")
+            ? mdl_cur_name
+            : "Aucun modèle"
+
+        color: "#ffffff"
+
+        font.pixelSize: 23
+        font.bold: true
+
+        elide: Text.ElideRight
+
+        z: 20
+    }
+
+    Text {
+        x: 20
+        y: 35
+
+        text: "TABLEAU DE BORD"
+
+        color: "#8d9bad"
+
+        font.pixelSize: 10
+        font.bold: true
+
+        z: 20
+    }
+
+    // ============================================================
+    // ÉTAT LD
+    // ============================================================
+
+    Text {
+        x: 590
+        y: 12
+        width: 110
+
+        text:
+            ldActive
+            ? "LD  ACTIF"
+            : "LD  ARRÊT"
+
+        horizontalAlignment:
+            Text.AlignRight
+
+        color:
+            ldActive
+            ? "#21e77d"
+            : "#9aa5b4"
+
+        font.pixelSize: 13
+        font.bold: true
+
+        z: 20
+    }
+
+    // ============================================================
+    // QUITTER
+    // ============================================================
+
+    Rectangle {
+        id: exitButton
+
+        x: 720
+        y: 7
+
+        width: 65
+        height: 42
+
+        radius: 12
+
+        color: "#d92f45"
+
+        border.color: "#ff6175"
+        border.width: 1
+
+        z: 10000
+
+        Text {
+            anchors.centerIn: parent
+
+            text: "QUITTER"
+
+            color: "#ffffff"
+
+            font.pixelSize: 10
+            font.bold: true
+        }
+
+        MouseArea {
+            anchors.fill: parent
+
+            onClicked: {
+                if (flightTimerRunning) {
+                    flightElapsedSec +=
+                        Math.floor(
+                            (Date.now() -
+                             flightStartMs) /
+                            1000
+                        )
+
+                    flightTimeSec =
+                        flightElapsedSec
+
+                    flightTimerRunning =
+                        false
+                }
+
+                fullscreen_mode = false
+                stack.pop()
+            }
+        }
+    }
+
+    // ============================================================
+    // PANNEAU RPM
+    // ============================================================
+
+    Rectangle {
+        x: 15
+        y: 68
+
+        width: 470
+        height: 178
+
+        radius: 16
+
+        color: "#263140"
+
+        border.color:
+            frameColor(0.00)
+
+        border.width: 2
+
+        z: 5
+    }
+
+    Text {
+        x: 20
+        y: 80
+
+        text: "RÉGIME MOTEUR"
+
+        color: "#aeb9c8"
+
+        font.pixelSize: 13
+        font.bold: true
+
+        z: 6
+    }
+
+    // ============================================================
+    // RPM EN BLANC
+    // ============================================================
+
+    Text {
+        x: 20
+        y: 105
+
+        width: 430
+
+        text: rpm + " tr/min"
+
+        horizontalAlignment:
+            Text.AlignHCenter
+
+        // MODIFICATION :
+        // L'indication RPM est maintenant toujours blanche.
+        color: "#ffffff"
+
+        font.pixelSize: 43
+        font.bold: true
+
+        z: 6
+    }
+
+    Rectangle {
+        x: 35
+        y: 169
+
+        width: 430
+        height: 19
+
+        radius: 9
+
+        clip: true
+
+        z: 6
+
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: "#21e77d"
+            }
+
+            GradientStop {
+                position: 0.45
+                color: "#dce839"
+            }
+
+            GradientStop {
+                position: 0.70
+                color: "#ff9b31"
+            }
+
+            GradientStop {
+                position: 1.0
+                color: "#ff3150"
+            }
+        }
+
+        Rectangle {
+            width: 5
+            height: 29
+
+            y: -5
+
+            x:
+                Math.max(
+                    0,
+                    Math.min(
+                        parent.width - width,
+                        rpm / 10000.0 *
+                        parent.width
+                    )
+                )
+
+            radius: 2
+
+            color: "#ffffff"
+        }
+    }
+
+    Text {
+        x: 35
+        y: 198
+
+        text: "MIN  " + rpmMin
+
+        color: "#68d9ff"
+
+        font.pixelSize: 13
+        font.bold: true
+
+        z: 6
+    }
+
+    Text {
+        x: 345
+        y: 198
+
+        width: 120
+
+        text: "MAX  " + rpmMax
+
+        horizontalAlignment:
+            Text.AlignRight
+
+        color: "#ff7188"
+
+        font.pixelSize: 13
+        font.bold: true
+
+        z: 6
+    }
+
+    // ============================================================
+    // BATTERIE RADIO
+    // ============================================================
+
+    Rectangle {
+        x: 500
+        y: 68
+
+        width: 285
+        height: 178
+
+        radius: 16
+
+        color: "#263140"
+
+        border.color:
+            frameColor(0.25)
+
+        border.width: 2
+
+        z: 5
+    }
+
+    Text {
+        x: 518
+        y: 80
+
+        text: "BATTERIE RADIO"
+
+        color: "#aeb9c8"
+
+        font.pixelSize: 13
+        font.bold: true
+
+        z: 6
+    }
+
+    Canvas {
+        id: radioGauge
+
+        x: 552
+        y: 93
+
+        width: 180
+        height: 105
+
+        z: 6
+
+        onPaint: {
+            var ctx =
+                getContext("2d")
+
+            ctx.reset()
+
+            var cx =
+                width / 2
+
+            var cy = 82
+            var radius = 65
+
+            ctx.beginPath()
+
+            ctx.arc(
+                cx,
+                cy,
+                radius,
+                Math.PI,
+                2 * Math.PI
+            )
+
+            ctx.lineWidth = 16
+            ctx.strokeStyle = "#3a4656"
+
+            ctx.stroke()
+
+            var gradient =
+                ctx.createLinearGradient(
+                    0,
+                    0,
+                    width,
+                    0
+                )
+
+            gradient.addColorStop(
+                0.0,
+                "#ff3150"
+            )
+
+            gradient.addColorStop(
+                0.35,
+                "#ff9b31"
+            )
+
+            gradient.addColorStop(
+                0.65,
+                "#dce839"
+            )
+
+            gradient.addColorStop(
+                1.0,
+                "#21e77d"
+            )
+
+            var p =
+                Math.max(
+                    0,
+                    Math.min(
+                        100,
+                        radioBattery
+                    )
+                ) / 100
+
+            ctx.beginPath()
+
+            ctx.arc(
+                cx,
+                cy,
+                radius,
+                Math.PI,
+                Math.PI +
+                Math.PI * p
+            )
+
+            ctx.lineWidth = 16
+            ctx.strokeStyle = gradient
+
+            ctx.stroke()
+        }
+    }
+
+    Text {
+        x: 500
+        y: 137
+
+        width: 285
+
+        text: radioBattery + "%"
+
+        horizontalAlignment:
+            Text.AlignHCenter
+
+        color:
+            batteryColor(
+                radioBattery
+            )
+
+        font.pixelSize: 30
+        font.bold: true
+
+        z: 6
+    }
+
+    Text {
+        x: 500
+        y: 190
+
+        width: 285
+
+        text:
+            stat_usb
+            ? "CHARGE USB"
+            : (
+                stat_rfbound
+                ? "LIAISON RF OK"
+                : "PAS DE LIAISON"
+            )
+
+        horizontalAlignment:
+            Text.AlignHCenter
+
+        color:
+            stat_rfbound
+            ? "#21e77d"
+            : "#ff5367"
+
+        font.pixelSize: 11
+        font.bold: true
+
+        z: 6
+    }
+
+    // ============================================================
+    // CONSOMMATION
+    // ============================================================
+
+    Rectangle {
+        x: 15
+        y: 260
+
+        width: 380
+        height: 205
+
+        radius: 16
+
+        color: "#263140"
+
+        border.color:
+            frameColor(0.50)
+
+        border.width: 2
+
+        z: 5
+    }
+
+    Text {
+        x: 35
+        y: 274
+
+        text: "CONSOMMATION BATTERIE"
+
+        color: "#aeb9c8"
+
+        font.pixelSize: 13
+        font.bold: true
+
+        z: 6
+    }
+
+    Text {
+        x: 35
+        y: 300
+
+        text: consumedMah + " mAh"
+
+        color: "#ffffff"
+
+        font.pixelSize: 35
+        font.bold: true
+
+        z: 6
+    }
+
+    Rectangle {
+        x: 35
+        y: 355
+
+        width: 340
+        height: 25
+
+        radius: 12
+
+        color: "#3a4656"
+
+        clip: true
+
+        z: 6
+    }
+
+    Rectangle {
+        x: 35
+        y: 355
+
+        width:
+            Math.min(
+                340,
+                Math.max(
+                    0,
+                    consumedMah /
+                    5000.0 *
+                    340
+                )
+            )
+
+        height: 25
+
+        radius: 12
+
+        z: 7
+
+        gradient: Gradient {
+            GradientStop {
+                position: 0
+                color: "#21e77d"
+            }
+
+            GradientStop {
+                position: 0.65
+                color: "#ffd331"
+            }
+
+            GradientStop {
+                position: 1
+                color: "#ff3150"
+            }
+        }
+    }
+
+    Text {
+        x: 35
+        y: 389
+
+        text:
+            telemetryEscOK
+            ? "TÉLÉMÉTRIE ESC : ACTIVE"
+            : "TÉLÉMÉTRIE ESC : EN ATTENTE"
+
+        color:
+            telemetryEscOK
+            ? "#21e77d"
+            : "#ff9b31"
+
+        font.pixelSize: 11
+        font.bold: true
+
+        z: 6
+    }
+
+    // ============================================================
+    // VIBRATIONS + TEMPS DE VOL
+    // ============================================================
+
+    Rectangle {
+        x: 410
+        y: 260
+
+        width: 375
+        height: 205
+
+        radius: 16
+
+        color: "#263140"
+
+        border.color:
+            frameColor(0.75)
+
+        border.width: 2
+
+        z: 5
+    }
+
+    Text {
+        x: 430
+        y: 274
+
+        text: "VIBRATIONS"
+
+        color: "#aeb9c8"
+
+        font.pixelSize: 13
+        font.bold: true
+
+        z: 6
+    }
+
+    Text {
+        x: 430
+        y: 300
+
+        text: vibration
+
+        color:
+            vibrationColor(
+                vibration
+            )
+
+        font.pixelSize: 35
+        font.bold: true
+
+        z: 6
+    }
+
+    Rectangle {
+        x: 430
+        y: 355
+
+        width: 150
+        height: 18
+
+        radius: 9
+
+        color: "#3a4656"
+
+        clip: true
+
+        z: 6
+    }
+
+    Rectangle {
+        x: 430
+        y: 355
+
+        width:
+            Math.min(
+                150,
+                Math.max(
+                    0,
+                    vibration /
+                    100.0 *
+                    150
+                )
+            )
+
+        height: 18
+
+        radius: 9
+
+        z: 7
+
+        gradient: Gradient {
+            GradientStop {
+                position: 0
+                color: "#21e77d"
+            }
+
+            GradientStop {
+                position: 0.6
+                color: "#ffd331"
+            }
+
+            GradientStop {
+                position: 1
+                color: "#ff3150"
+            }
+        }
+    }
+
+    // ============================================================
+    // TEMPS DE VOL
+    // ============================================================
+
+    Text {
+        x: 610
+        y: 274
+
+        text: "TEMPS DE VOL"
+
+        color: "#aeb9c8"
+
+        font.pixelSize: 13
+        font.bold: true
+
+        z: 6
+    }
+
+    Text {
+        x: 610
+        y: 300
+
+        text:
+            formatTime(
+                flightTimeSec
+            )
+
+        color:
+            flightTimerRunning
+            ? "#21e77d"
+            : "#ffffff"
+
+        font.pixelSize: 35
+        font.bold: true
+
+        z: 6
+    }
+
+    Text {
+        x: 610
+        y: 345
+
+        text:
+            flightTimerRunning
+            ? "● CHRONO ACTIF"
+            : "○ CHRONO ARRÊTÉ"
+
+        color:
+            flightTimerRunning
+            ? "#21e77d"
+            : "#8d99aa"
+
+        font.pixelSize: 11
+        font.bold: true
+
+        z: 6
+    }
+
+    // ============================================================
+    // ÉTAT MOTEUR / LD
+    // ============================================================
+
+    Rectangle {
+        x: 610
+        y: 375
+
+        width: 145
+        height: 42
+
+        radius: 10
+
+        color:
+            ldActive
+            ? "#21e77d"
+            : "#ff3150"
+
+        border.color:
+            ldActive
+            ? "#21e77d"
+            : "#ff3150"
+
+        border.width: 2
+
+        z: 6
+
+        Text {
+            anchors.centerIn: parent
+
+            text:
+                ldActive
+                ? "ON"
+                : "OFF"
+
+            color: "#ffffff"
+
+            font.pixelSize: 16
+            font.bold: true
+        }
+    }
+
+    // ============================================================
+    // SPIRIT
+    // ============================================================
+
+    Text {
+        x: 430
+        y: 425
+
+        text:
+            telemetrySpiritOK
+            ? "● SPIRIT CONNECTÉ"
+            : "○ SPIRIT EN ATTENTE"
+
+        color:
+            telemetrySpiritOK
+            ? "#21e77d"
+            : "#ff9b31"
+
+        font.pixelSize: 10
+        font.bold: true
+
+        z: 6
+    }
+
+    // ============================================================
+    // SIGNAL RF
+    // ============================================================
+
+    Text {
+        x: 610
+        y: 425
+
+        text:
+            stat_rfbound
+            ? "RF : " + stat_signal + "%"
+            : "RF : --"
+
+        color:
+            stat_rfbound
+            ? "#8ee8bb"
+            : "#7f8b9b"
+
+        font.pixelSize: 10
+        font.bold: true
+
+        z: 6
+    }
+
+    // ============================================================
+    // RAFRAÎCHISSEMENT JAUGE
+    // ============================================================
+
+    Connections {
+        target: root
+
+        function onRadioBatteryChanged() {
+            radioGauge.requestPaint()
+        }
+    }
+}
